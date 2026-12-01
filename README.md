@@ -1,113 +1,85 @@
-<h1 align="center">LeWAM</h1>
-<h3 align="center">End-to-end World and Action Modeling with JEPAs</h3>
+# LeWAM fork
 
-<p align="center">
-  <a href="https://minghaofu.com/">Minghao Fu*</a>,
-  <a href="https://tavis-siebert.github.io/">Tavis Siebert*</a>,
-  <a href="https://eryk.ca/">Eryk Halicki</a> and
-  <a href="https://randallbalestriero.github.io/">Randall Balestriero</a>
-</p>
+This folder is a fork of [LeWAM](https://github.com/MinghaoFu/lewam) (upstream commit `802781d`), pulled into the monorepo with `git subtree`. Our fork is [ebenl08/lewam](https://github.com/ebenl08/lewam). The original LeWAM README (paper, install, data, training, evaluation, main results) is kept unchanged as [SOURCE_README.md](SOURCE_README.md); [docs/DATA.md](docs/DATA.md) and [docs/REPRODUCE.md](docs/REPRODUCE.md) are also upstream's and unchanged. This file covers what we added: beam search over LeWAM's flow-policy samples, a TRM plan score, latent-space failure diagnosis, planner latency timing, and eval harnesses for TwoRoomHard, AnyGoal and the comparison against the stable-worldmodel planners.
 
-<p align="center">
-  <a href="https://arxiv.org/abs/2610.12818"><img src="https://img.shields.io/badge/arXiv-2610.12818-B31B1B?logo=arxiv&amp;logoColor=white" alt="arXiv: 2610.12818"></a>
-  <a href="https://le-wam.github.io/"><img src="https://img.shields.io/badge/Website-le--wam.github.io-2878B5" alt="Website: le-wam.github.io"></a>
-  <a href="https://huggingface.co/collections/LeWAM/lewam-simulation-data"><img src="https://img.shields.io/badge/Dataset-LeWAM-FFD21E?logo=huggingface&amp;logoColor=FFD21E" alt="Dataset: LeWAM"></a>
-  <a href="https://huggingface.co/collections/LeWAM/lewam-simulation-checkpoint"><img src="https://img.shields.io/badge/Models-LeWAM-FFD21E?logo=huggingface&amp;logoColor=FFD21E" alt="Models: LeWAM"></a>
-</p>
+## Setup
 
-<p align="center">
-  <img src="assets/lewam_teaser.gif" alt="LeWAM animated teaser" width="100%">
-</p>
+Upstream installer, conda env `lewam` (Python 3.11):
 
-## Using the code
-
-**Installation:**
 ```bash
-bash install.sh lewam cu128
+bash install.sh lewam cu128          # conda env, torch for CUDA 12.8, pip install -e ., robomimic, dexmimicgen
 conda activate lewam
-export STABLEWM_HOME=/path/to/storage
-export MUJOCO_GL=egl
+export STABLEWM_HOME=/path/to/storage MUJOCO_GL=egl
+MUJOCO_GL=egl python scripts/check_envs.py
 ```
 
-Change `cu128` to match your CUDA setup. MuJoCo rendering requires `libEGL`.
+The AnyGoal envs also need a clone of [galilai-group/AnyGoal](https://github.com/galilai-group/AnyGoal) at the repo-root `external/AnyGoal`. Run everything from `playground/lewam/`.
 
 ## Data
 
-Datasets use HDF5 format. Datasets are available in the [Hugging Face collection](https://huggingface.co/collections/LeWAM/lewam-simulation-data). Decompress downloaded files with:
+Datasets in `$STABLEWM_HOME/datasets/` (format in [docs/DATA.md](docs/DATA.md)); released checkpoints load by name (`policy=lewam-pusht`). `data` is a git-ignored symlink to the data disk holding our eval outputs, manifests and TRM heads; it has its own README and is mirrored to the Hugging Face dataset `EfficientWM/experiment-data`, folder `lewam/`.
+
+## Training and evaluation
+
+Entry points are upstream's: `scripts/train_lewam.py --config-name gr|tc` and `scripts/eval_lewam.py --config-name <task>`. Eval keys we added (all in [configs/eval/base.yaml](configs/eval/base.yaml)):
+
+| Key | Values |
+|---|---|
+| `eval.plan_mode` | adds `beam` (`beam_width`, `beam_children`, `beam_prune=topk\|soft`, `beam_tau`, `beam_score=goal\|astar`, `beam_grad`) |
+| `eval.objective`, `eval.trm_head` | `mse` or `trm` with a head weights file |
+| `eval.horizon_schedule`, `eval.plan_cost_window` | `adaptive` / `constant` goal horizon; goal cost window |
+| `eval.goal_anchored` | goal = episode's last frame |
+| `output_dir`, `eval.save_video`, `eval.log_states`, `eval.timing`, `eval.timing_detail` | outputs, per-step states, CUDA-event latency |
 
 ```bash
-zstd -d --long=27 ${dataset_name}.h5.zst
+python scripts/eval_lewam.py --config-name tworoom_hard policy=lewam-tworoom seed=8902 \
+    eval.mode=lewam_plan eval.plan_mode=beam eval.beam_prune=soft eval.beam_tau=3 output_dir=data/beam_smoke/<run>
 ```
 
-Store datasets under `$STABLEWM_HOME/datasets/`. See [docs/DATA.md](docs/DATA.md) for the dataset format and loading options.
+Our launchers pin GPUs by UUID and take `TEST_RUN=1` to print commands without running:
 
-Prepare each dataset once before training:
-```bash
-python scripts/decompress_h5.py \
-    --dataset_path "$STABLEWM_HOME/datasets/pusht.h5" \
-    --decomp_dir "$STABLEWM_HOME/decomp"
-```
+| Launcher | Experiment |
+|---|---|
+| `scripts/paper_repro/run.sh` | Paper reproduction: tasks × {reactive, best-of-32, gradient} × seeds 42, 0, 1. |
+| `scripts/planner_comparison/{run,latency,bench,profile_nsys}.sh` | LeWAM vs stable-worldmodel CEM / iCEM / LeFlow on PushT: success grids, latency, Nsight profiles. |
+| `scripts/tworoom_hard/run.sh` | LeWAM on TwoRoomHard using manifests exported from the stable-worldmodel runs. |
+| `scripts/beam_tree/run_jobs.sh` | Beam-search runs from a job file (`env arm seed` per line). |
+| `scripts/anygoal/run_jobs_cube.sh` | AnyGoal Cube variants scored with AnyGoal's criteria. |
+| `scripts/trm/{cache_train,sweep,probe_fixed}.sh` | TRM head: latent cache, training, sweep, probe. |
+| `scripts/diagnose/` | Latent banks and traced eval for failure diagnosis. |
 
-## Training
+Example: `GPUS="1 5" PER_GPU=3 TEST_RUN=1 bash scripts/paper_repro/run.sh`.
 
-Training configs live under `configs/train/`. Use `gr` for goal-conditioned visual planning and `tc` for task completion (behavior cloning).
+## Layout of our additions
 
-To train a model for goal-conditioned visual planning:
-```bash
-python scripts/train_lewam.py --config-name gr \
-    dataset_path="$STABLEWM_HOME/datasets/pusht.h5" run_name=gr_pusht
-```
+| Path | Contents |
+|---|---|
+| `lewam/eval/beam_tree/` | Beam planner over imagined latents: top-k or soft pruning, A* score, optional gradient refinement. |
+| `lewam/eval/timing.py` | CUDA-event latency per replan, plan and stage. |
+| `lewam/trm/` | TRM head on frozen LeWAM latents: cache, pairs, trainer, probe, planner objective. |
+| `lewam/diagnose/` | Latent traces, kNN latent banks and env adapters to split failures into encoder, predictor or search. |
+| `lewam/envs/{anygoal_env,tworoom_hard_env,pointmaze_harness_env}.py` | AnyGoal variants, TwoRoomHard manifest mode, PointMaze random start/goal harness. |
+| `configs/eval/` | Added `avoidt`, `stackt`, `pusht_antigoal`, `tworoom_route`, `cube_hop`, `cube_diagonal`, `tworoom_hard`, `pointmaze_harness`, `reacher_original`; `configs/trm/train.yaml`. |
+| `scripts/{paper_repro,planner_comparison,tworoom_hard,beam_tree,anygoal,trm,diagnose}/` | Launchers above. |
+| `analysis/` | Statistics and plots per experiment (bootstrap CIs, heatmaps, latency). |
+| `tests/` | 7 test files of ours (`test_beam_planner`, `test_trm_*`, `test_diagnose`, `test_goal_anchored`, `test_planner_comparison`, `test_anygoal_cube_metrics`). |
 
-To train a model for task completion:
-```bash
-python scripts/train_lewam.py --config-name tc \
-    dataset_path="$STABLEWM_HOME/datasets/toolhang.h5" run_name=tc_toolhang
-```
+Upstream files we changed: `configs/eval/base.yaml`, `lewam/eval/{build,episodes,planners,policy}.py`, `lewam/envs/dexmimicgen_env.py`, `scripts/eval_lewam.py`, `.gitignore`.
 
-Override options with `key=value`, such as `seed=0` or `train.w_reg=0`. Checkpoints are saved to `$STABLEWM_HOME/checkpoints/<run_name>/`.
-
-## Evaluation
-
-Evaluation configs live under `configs/eval/`. Set `policy` to the training run name.
-
-**Visual Planning:**
-
-```bash
-python scripts/eval_lewam.py --config-name pusht \
-    policy=gr_pusht eval.mode=lewam_plan \
-    eval.plan_mode=grad eval.grad_all_k=true eval.grad_tr=0.01
-```
-
-**Behavior Cloning:**
+## Tests
 
 ```bash
-python scripts/eval_lewam.py --config-name toolhang \
-    policy=tc_toolhang eval.mode=lewam_policy \
-    eval.full_traj=true eval.task_only=true
+OMP_NUM_THREADS=4 MKL_NUM_THREADS=4 python -m pytest tests
 ```
 
-Replace `pusht` or `toolhang` with the corresponding task config. Results are saved under `$STABLEWM_HOME/eval/`.
-See [docs/REPRODUCE.md](docs/REPRODUCE.md) for our checkpoints and the paper's evaluation settings.
+## Third-party libraries
 
-## Main results
+`torch`, `stable_worldmodel` 0.1.1 and `stable_pretraining` (pinned by upstream), `hydra-core` / `omegaconf`, `mujoco`, `ogbench`, `robosuite` / `robomimic` / `dexmimicgen`, `h5py` / `hdf5plugin`, and `anygoal` (external clone).
 
-Goal-reaching visual planning: mean success rate across three seeds.
+## Further docs
 
-| Task | SR (%) | Checkpoint | Dataset |
-|---|---:|---|---|
-| Two-Room | 100.0 | [Checkpoint](https://huggingface.co/LeWAM/lewam-tworoom) | [Data](https://huggingface.co/datasets/LeWAM/lewam-tworoom) |
-| Reacher | 100.0 | [Checkpoint](https://huggingface.co/LeWAM/lewam-reacher) | [Data](https://huggingface.co/datasets/LeWAM/lewam-reacher) |
-| Push-T | 98.7 | [Checkpoint](https://huggingface.co/LeWAM/lewam-pusht) | [Data](https://huggingface.co/datasets/LeWAM/lewam-pusht) |
-| Cube | 100.0 | [Checkpoint](https://huggingface.co/LeWAM/lewam-cube) | [Data](https://huggingface.co/datasets/LeWAM/lewam-cube) |
-| PointMaze | 100.0 | [Checkpoint](https://huggingface.co/LeWAM/lewam-pointmaze-large) | [Data](https://huggingface.co/datasets/LeWAM/lewam-pointmaze-large) |
-| Scene | 97.3 | [Checkpoint](https://huggingface.co/LeWAM/lewam-scene) | [Data](https://huggingface.co/datasets/LeWAM/lewam-scene) |
-| Puzzle | 80.7 | [Checkpoint](https://huggingface.co/LeWAM/lewam-puzzle) | [Data](https://huggingface.co/datasets/LeWAM/lewam-puzzle) |
-| ToolHang | 94.7 | [Checkpoint](https://huggingface.co/LeWAM/lewam-toolhang) | [Data](https://huggingface.co/datasets/LeWAM/lewam-toolhang) |
-| Transport | 83.3 | [Checkpoint](https://huggingface.co/LeWAM/lewam-transport) | [Data](https://huggingface.co/datasets/LeWAM/lewam-transport) |
-| DrawerCleanup | 80.7 | [Checkpoint](https://huggingface.co/LeWAM/lewam-drawer) | [Data](https://huggingface.co/datasets/LeWAM/lewam-drawer) |
+LeWAM notes: [notes/lewam/](../../notes/lewam/). Experiment list: [notes/experiment/lewam-experiment-list.md](../../notes/experiment/lewam-experiment-list.md).
 
-Reacher uses the original LeWM dataset. See [docs/REPRODUCE.md](docs/REPRODUCE.md) for download and evaluation commands.
+## Known issues
 
-## Acknowledgments
-
-We thank [LeWorldModel](https://github.com/lucas-maes/le-wm) and [stable-worldmodel](https://github.com/galilai-group/stable-worldmodel) for their open-source contributions.
+- `pyproject.toml` lists only upstream subpackages; `lewam.trm`, `lewam.diagnose` and `lewam.eval.beam_tree` load only through the editable install.
